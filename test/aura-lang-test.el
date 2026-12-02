@@ -409,7 +409,10 @@ that load, `aura-lang-project-root' is on the list."
          ;; Emacs 30.1+ Flymake refuses to run a backend in untrusted
          ;; content; this test creates its own project, so trust it.
          (trusted-content (when (boundp 'trusted-content)
-                            (cons (file-name-as-directory root)
+                            ;; `trusted-content-p' compares abbreviated
+                            ;; names; CI puts TMPDIR under $HOME.
+                            (cons (abbreviate-file-name
+                                   (file-name-as-directory root))
                                   trusted-content)))
          (buffer nil)
          (server nil))
