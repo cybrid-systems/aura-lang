@@ -406,6 +406,11 @@ that load, `aura-lang-project-root' is on the list."
   (require 'flymake)
   (let* ((root (make-temp-file "aura-eglot" t))
          (file (expand-file-name "main.aura" root))
+         ;; Emacs 30.1+ Flymake refuses to run a backend in untrusted
+         ;; content; this test creates its own project, so trust it.
+         (trusted-content (when (boundp 'trusted-content)
+                            (cons (file-name-as-directory root)
+                                  trusted-content)))
          (buffer nil)
          (server nil))
     (unwind-protect
@@ -447,9 +452,11 @@ that load, `aura-lang-project-root' is on the list."
                                       (flymake-diagnostic-end diagnostic)))))
                        diagnostics)))
             (with-current-buffer (jsonrpc-events-buffer server)
+              ;; jsonrpc logs a plist on Emacs 29.1 and JSON on newer
+              ;; versions, so allow either quoting/whitespace shape.
               (should (save-excursion
                         (goto-char (point-min))
-                        (search-forward "\"languageId\":\"aura\"" nil t))))))
+                        (re-search-forward "languageId[^a-zA-Z]*aura" nil t))))))
       (when (and server (jsonrpc--process server))
         (delete-process (jsonrpc--process server)))
       (when (buffer-live-p buffer) (kill-buffer buffer))
