@@ -29,11 +29,15 @@ need the Aura binary.
 `aura` 可执行文件。
 
 For the REPL, LSP (`aura lsp`), `aura --fmt`, and Flymake, put `aura` on
-`PATH` or set `aura-lang-executable`. `aura-lang` is versioned independently
-of the Aura engine; the language server lives in the `aura` binary.
+`PATH` or set `aura-lang-executable`. REPL, LSP and Flymake need Aura 0.2.7
+or newer; editing works without Aura. When `aura` is missing or too old, the
+mode shows one warning and never blocks editing. `aura-lang` is versioned
+independently of the Aura engine; the language server lives in the `aura`
+binary.
 
-REPL、LSP、格式化和 Flymake 需要 `aura`。本包与引擎版本号相互独立；LSP
-由 `aura lsp` 提供。
+REPL、LSP 和 Flymake 需要 Aura 0.2.7 或更新版本；没有 `aura` 也能正常编辑。
+缺失或过旧时模式只提示一次警告，不会阻止编辑。本包与引擎版本号相互独立；
+LSP 由 `aura lsp` 提供。
 
 ```elisp
 (add-hook 'aura-mode-hook #'eglot-ensure)  ; or lsp-deferred

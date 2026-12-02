@@ -53,7 +53,29 @@ jobs:
             (package-initialize))' \
             -L . -l package-lint -f package-lint-batch-and-exit aura-lang.el
 
+      # The nightly release is rolling; verify the published sha256 so a
+      # truncated download fails here instead of skipping every Aura test.
+      - name: Install Aura nightly
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64 | amd64) arch=x86_64 ;;
+            aarch64 | arm64) arch=arm64 ;;
+            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          base=https://github.com/cybrid-systems/aura/releases/download/nightly
+          name="aura-nightly-linux-$arch.tar.gz"
+          curl -fsSL "$base/$name" -o "/tmp/$name"
+          curl -fsSL "$base/$name.sha256" -o "/tmp/$name.sha256"
+          printf '%s  %s\n' "$(cut -d' ' -f1 "/tmp/$name.sha256")" "/tmp/$name" \
+            | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/aura"
+          tar -xzf "/tmp/$name" -C "$RUNNER_TEMP/aura"
+          echo "$RUNNER_TEMP/aura/aura-nightly-linux-$arch/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/aura/aura-nightly-linux-$arch/bin/aura" --version
+
       - name: ERT
         run: |
+          aura --version
           emacs -Q --batch -L . -l test/aura-lang-test.el \
             -f ert-run-tests-batch-and-exit

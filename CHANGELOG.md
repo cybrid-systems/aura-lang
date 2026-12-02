@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Check `aura --version` when the REPL starts, when LSP resolves its server
+  command, and when Flymake invokes `aura`. A missing or pre-0.2.7 binary
+  warns once and leaves editing available; the `--fmt` 0.2.7 gate is
+  unchanged.
+- Classify REPL error values by their `what: detail` message shape instead
+  of the `unknown` type name, so nightly `list-elem` / `Any` results still
+  get the error face; ordinary values do not.
+- Install the Aura nightly binary in CI so the ERT tests that need `aura`
+  run instead of skipping.
 - Tighten the README to a short install and quick start; move contributor
   checks, tagging, and the MELPA recipe notes to `docs/`.
 - Keep the grammar file in a `grammar/` subdirectory in the MELPA recipe

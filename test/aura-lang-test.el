@@ -226,13 +226,13 @@ that load, `aura-lang-project-root' is on the list."
     (unwind-protect
         (progn
           (with-temp-file script
-            (insert "#!/bin/sh\necho 'aura 0.2.6'\n"))
+            (insert "#!/bin/sh\necho 'aura 0.2.7'\n"))
           (set-file-modes script #o755)
           (let ((aura-lang-executable script))
             (should (equal (aura-lang-executable) script))
             (should (equal (aura-lang-lsp-command) (list script "lsp")))
             (should (eq (plist-get (aura-lang-version) :kind) 'release))
-            (should (equal (plist-get (aura-lang-version) :version) "0.2.6"))))
+            (should (equal (plist-get (aura-lang-version) :version) "0.2.7"))))
       (delete-file script))))
 
 (ert-deftest aura-lang-executable-order ()
@@ -267,12 +267,83 @@ that load, `aura-lang-project-root' is on the list."
               'nightly))
   (should-not (aura-lang-parse-version "")))
 
+(defun aura-lang-test--version-script (output)
+  "Return an executable script that prints OUTPUT for --version."
+  (let ((file (make-temp-file "aura-version" nil ".sh")))
+    (with-temp-file file
+      (insert "#!/bin/sh\nprintf '%s\\n' " (shell-quote-argument output) "\n"))
+    (set-file-modes file #o755)
+    file))
+
+(ert-deftest aura-lang-version-check-warns-once-for-old ()
+  "An old Aura release warns once, without blocking editing."
+  (let ((fake (aura-lang-test--version-script "aura 0.2.6"))
+        (warnings nil))
+    (unwind-protect
+        (progn
+          (clrhash aura-lang--version-cache)
+          (clrhash aura-lang--version-warnings)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (_type message &rest _args)
+                       (push message warnings))))
+            (let ((aura-lang-executable fake))
+              (should (aura-lang-check-version))
+              (should (aura-lang-check-version))))
+          (should (= 1 (length warnings)))
+          (should (string-match-p "0.2.6" (car warnings)))
+          (should (string-match-p "0.2.7" (car warnings))))
+      (delete-file fake))))
+
+(ert-deftest aura-lang-version-check-accepts-current ()
+  "A supported Aura release does not warn."
+  (let ((fake (aura-lang-test--version-script "aura 0.2.7"))
+        (warnings nil))
+    (unwind-protect
+        (progn
+          (clrhash aura-lang--version-warnings)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (_type message &rest _args)
+                       (push message warnings))))
+            (let ((aura-lang-executable fake))
+              (should (aura-lang-check-version))))
+          (should-not warnings))
+      (delete-file fake))))
+
+(ert-deftest aura-lang-version-check-accepts-nightly ()
+  "A nightly cannot be ordered, but it is accepted without warning."
+  (let ((fake (aura-lang-test--version-script "aura nightly (cf7353373)"))
+        (warnings nil))
+    (unwind-protect
+        (progn
+          (clrhash aura-lang--version-warnings)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (_type message &rest _args)
+                       (push message warnings))))
+            (let ((aura-lang-executable fake))
+              (should (aura-lang-check-version))))
+          (should-not warnings))
+      (delete-file fake))))
+
+(ert-deftest aura-lang-version-check-missing-warns-once ()
+  "A missing binary warns once and does not signal from the check."
+  (let ((warnings nil))
+    (clrhash aura-lang--version-warnings)
+    (cl-letf (((symbol-function 'aura-lang--find-executable) (lambda () nil))
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _args)
+                 (push message warnings))))
+      (should-not (aura-lang-check-version))
+      (should-not (aura-lang-check-version)))
+    (should (= 1 (length warnings)))
+    (should (string-match-p "Aura executable not found" (car warnings)))))
+
 (ert-deftest aura-lang-lsp-registration ()
   "Both clients are declared with the aura language id and the lsp command."
   (let ((fake (make-temp-file "aura-fake" nil ".sh")))
     (unwind-protect
         (progn
-          (with-temp-file fake (insert "#!/bin/sh\nexit 0\n"))
+          (with-temp-file fake
+            (insert "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'aura 0.2.7'; fi\nexit 0\n"))
           (set-file-modes fake #o755)
           (let ((aura-lang-executable fake))
             (should (equal (aura-lang-lsp-command)
@@ -286,14 +357,39 @@ that load, `aura-lang-project-root' is on the list."
       (delete-file fake))))
 
 (ert-deftest aura-lang-repl-error-face ()
-  "The REPL's - : unknown = output is shown as an error."
+  "Non-unknown REPL error types are still shown as errors."
   (with-temp-buffer
     (inferior-aura-mode)
-    (insert "- : unknown = car: not a pair\n")
+    (insert (concat "- : list-elem = car: not a pair\n"
+                    "- : Any = vector-ref: index 5 out of range\n"
+                    "- : Any = type error: integer overflow\n"))
+    (font-lock-ensure)
+    (dolist (needle '("car" "vector-ref" "type error"))
+      (goto-char (point-min))
+      (search-forward needle)
+      (should (eq (get-text-property (match-beginning 0) 'face) 'error)))))
+
+(ert-deftest aura-lang-repl-string-value-not-error-face ()
+  "A string value containing a colon is not a primitive error."
+  (with-temp-buffer
+    (inferior-aura-mode)
+    (insert "- : String = \"a: b\"\n")
     (font-lock-ensure)
     (goto-char (point-min))
-    (search-forward "car")
-    (should (eq (get-text-property (match-beginning 0) 'face) 'error))))
+    (search-forward "a: b")
+    (should-not (eq (get-text-property (match-beginning 0) 'face) 'error))))
+
+(ert-deftest aura-lang-repl-value-not-error-face ()
+  "A normal REPL value is not classified as an error."
+  (with-temp-buffer
+    (inferior-aura-mode)
+    (insert "- : Int = 3\n- : Any = (1)\n")
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "3")
+    (should-not (eq (get-text-property (match-beginning 0) 'face) 'error))
+    (search-forward "(1)")
+    (should-not (eq (get-text-property (match-beginning 0) 'face) 'error))))
 
 (ert-deftest aura-lang-aura-path-passthrough ()
   "aura-lang-path sets AURA_PATH only when the environment has none."

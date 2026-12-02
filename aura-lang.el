@@ -721,11 +721,15 @@ transient project so `project-current' works outside VC."
               (let ((p (expand-file-name "~/.aura/current/bin/aura")))
                 (and (file-executable-p p) p)))))
 
+(defun aura-lang--find-executable ()
+  "Return the first executable Aura candidate, or nil."
+  (cl-find-if #'file-executable-p (aura-lang--executable-candidates)))
+
 (defun aura-lang-executable ()
   "Return the Aura executable to use, or signal a clear error.
 The order is `aura-lang-executable', PATH, ~/.local/bin/aura, then
 ~/.aura/current/bin/aura."
-  (or (cl-find-if #'file-executable-p (aura-lang--executable-candidates))
+  (or (aura-lang--find-executable)
       (progn
         (run-hooks 'aura-lang-executable-not-found-functions)
         (user-error
@@ -741,6 +745,7 @@ The order is `aura-lang-executable', PATH, ~/.local/bin/aura, then
 
 (defun aura-lang-lsp-command ()
   "Return the command list that starts aura lsp."
+  (aura-lang-check-version)
   (cons (aura-lang-executable) aura-lang-lsp-args))
 
 (defun aura-lang-repl-command ()
@@ -772,6 +777,69 @@ release and :version \"0.2.6\"; nightlies such as
       (unless (eq 0 status)
         (error "Aura --version failed with status %s" status))
       (aura-lang-parse-version (buffer-string)))))
+
+;;; Runtime compatibility
+
+(defconst aura-lang-minimum-aura-version "0.2.7"
+  "Minimum Aura release for REPL, LSP and Flymake integration.
+Editing .aura files works without Aura.  The formatter has its own
+0.2.7 gate (see `aura-lang--min-format-version') because it needs the
+comment-preserving `--fmt'.")
+
+(defvar aura-lang--version-cache (make-hash-table :test #'equal)
+  "Cached `aura --version' results, keyed by executable path.")
+
+(defvar aura-lang--version-warnings (make-hash-table :test #'equal)
+  "Version warnings already shown, keyed by executable and version.")
+
+(defun aura-lang--warn-version-once (key format-string &rest args)
+  "Show one `display-warning' for KEY and FORMAT-STRING with ARGS."
+  (unless (gethash key aura-lang--version-warnings)
+    (puthash key t aura-lang--version-warnings)
+    (display-warning 'aura-lang (apply #'format format-string args) :warning)))
+
+(defun aura-lang-check-version (&optional executable)
+  "Check the Aura executable's version and warn once when it cannot help.
+Return the `aura-lang-parse-version' plist, or nil when no executable
+is available.  This function never signals for a missing binary: editing
+.aura files remains available, and REPL/LSP/Flymake report their own
+startup error only when they actually need the process."
+  (let* ((path (or executable (aura-lang--find-executable)))
+         (cached (and path (gethash path aura-lang--version-cache 'unspecified)))
+         (version
+          (and path
+               (if (eq cached 'unspecified)
+                   (let ((parsed (condition-case nil
+                                     (aura-lang-version path)
+                                   (error nil))))
+                     (puthash path parsed aura-lang--version-cache)
+                     parsed)
+                 cached))))
+    (cond
+     ((null path)
+      (aura-lang--warn-version-once
+       '(missing)
+       (concat "Aura executable not found; editing works, but REPL, LSP and "
+               "Flymake need Aura %s or newer.  Set `aura-lang-executable' or "
+               "install Aura (https://github.com/cybrid-systems/aura; its "
+               "install.sh links ~/.local/bin/aura).")
+       aura-lang-minimum-aura-version))
+     ((null version)
+      (aura-lang--warn-version-once
+       (list path nil)
+       (concat "Could not determine the Aura version for %s; editing works, "
+               "but REPL, LSP and Flymake may not.  Expected Aura %s or newer.")
+       path aura-lang-minimum-aura-version))
+     ((eq (plist-get version :kind) 'release)
+      (let ((current (plist-get version :version)))
+        (when (version< current aura-lang-minimum-aura-version)
+          (aura-lang--warn-version-once
+           (list path current)
+           (concat "Aura %s at %s is older than the %s required for REPL, LSP "
+                   "and Flymake; editing still works.  Upgrade Aura and refresh "
+                   "PATH (Doom: `doom env').")
+           current path aura-lang-minimum-aura-version)))))
+    version))
 
 ;;; Formatter integration
 
@@ -919,7 +987,8 @@ temporary .aura file and `aura --error-format=json' reports NDJSON on
 stderr.  When eglot or lsp-mode manages the buffer, report nothing."
   (if (or (not aura-lang-flymake-enabled)
           (bound-and-true-p eglot--managed-mode)
-          (bound-and-true-p lsp-managed-mode))
+          (bound-and-true-p lsp-managed-mode)
+          (null (aura-lang-check-version)))
       (funcall report-fn nil)
     (let* ((source (current-buffer))
            (file (make-temp-file "aura-flymake" nil ".aura"))
@@ -1009,15 +1078,19 @@ INTERACTIVE is ignored; eglot passes it when prompting."
 ;;; REPL
 
 (defvar aura-lang-repl-font-lock-keywords
-  '(("^- : unknown = .*$" 0 'error t)
+  '(("^- : [^=\n]+ = [a-z][^=\n]*: .*$" 0 'error t)
     ("^\\(?:([^()\n]*): \\)?error: .*$" 0 'error t)
     ("^:restore .*no such snapshot.*$" 0 'error t))
   "Output patterns the REPL should show as errors.
-The REPL currently reports primitive errors as a value of the form
-\"- : unknown = ...\"; #5234/#5241 will make the result structured
-and this can go away.  A compile-time error names the form it came from,
-as in \"(undefined-x): error: 1:2: unbound variable: ...\", so the
-error: pattern matches that prefix too (#5361).")
+The REPL reports a primitive error as \"- : TYPE = MESSAGE\", where
+TYPE is a server detail (unknown, list-elem, Any, ...) and MESSAGE
+is the error's own \"what: detail\" text; the what may contain spaces
+(\"type error: integer overflow\").  Match the message shape, not a
+fixed type name (#5349).  Ordinary values are
+\"- : Int = 3\" or \"- : Any = (1)\" and have no colon after the
+equal sign.  A compile-time error names the form it came from, as in
+\"(undefined-x): error: 1:2: unbound variable: ...\", so the error:
+pattern matches that prefix too (#5361).")
 
 (defun aura-lang--repl-buffer ()
   "Return a live REPL buffer, starting one if needed."
@@ -1042,6 +1115,7 @@ COMMAND-LINE, when non-nil, replaces `aura-lang-repl-args'.  The
 process always uses a PTY: in pipe mode the REPL evaluates multi-line
 forms line by line."
   (interactive)
+  (aura-lang-check-version)
   (let* ((buffer (get-buffer-create aura-lang-repl-buffer))
          (program (aura-lang-executable))
          (args (or command-line aura-lang-repl-args)))
@@ -1058,7 +1132,9 @@ forms line by line."
   "Major mode for an inferior Aura REPL.
 
 Output that the REPL reports as a value but is really a primitive
-error, of the form \"- : unknown = ...\", is shown with the error face."
+error, of the form \"- : TYPE = what: detail\", is shown with the
+error face; TYPE is a server detail, so the face keys on the message
+shape instead of a fixed type name."
   :group 'aura-lang
   (setq-local comint-prompt-regexp "^> \\|^\\.\\. ")
   (setq-local comint-use-prompt-regexp t)
