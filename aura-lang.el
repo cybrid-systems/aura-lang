@@ -3,11 +3,26 @@
 ;; Copyright (C) 2026 Cybrid Systems
 ;;
 ;; Author: Cybrid Systems
-;; URL: https://github.com/cybrid-systems/aura
-;; Version: 0.2.7
+;; Maintainer: Cybrid Systems <cybrid-systems@users.noreply.github.com>
+;; URL: https://github.com/cybrid-systems/aura-lang
+;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: languages, lisp
 ;; SPDX-License-Identifier: Apache-2.0
+
+;; This file is not part of GNU Emacs.
+;;
+;; Licensed under the Apache License, Version 2.0 (the "License");
+;; you may not use this file except in compliance with the License.
+;; You may obtain a copy of the License at
+;;
+;;     https://www.apache.org/licenses/LICENSE-2.0
+;;
+;; Unless required by applicable law or agreed to in writing, software
+;; distributed under the License is distributed on an "AS IS" BASIS,
+;; WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+;; See the License for the specific language governing permissions and
+;; limitations under the License.
 
 ;;; Commentary:
 
@@ -16,9 +31,19 @@
 ;;   - aura-mode for .aura files, derived from lisp-data-mode.
 ;;   - inferior-aura-mode / run-aura: a comint REPL over a PTY.
 ;;   - Optional registration with lsp-mode and eglot ("aura lsp").
+;;   - Optional format-all / apheleia registration for "aura --fmt".
+;;   - Optional Flymake diagnostics through "aura --error-format=json".
 ;;
-;; The package does not load lsp-mode or eglot; it only registers a client
-;; in each of them once that package is loaded.
+;; The package does not load lsp-mode, eglot, format-all, apheleia or
+;; Flymake; it registers with each optional package only after that
+;; package is loaded.  The four "with-eval-after-load" forms below are
+;; deliberate: package-lint warns about them, but loading an optional
+;; client at package load time would be worse.
+;;
+;; The canonical names are prefixed (aura-lang-mode, aura-lang-run,
+;; aura-lang-inferior-mode).  The historical aura-mode / run-aura /
+;; inferior-aura-mode names remain as compatibility aliases because the
+;; Doom module and docs/editor.md still use them.
 ;;
 ;; Reader notes (probed with aura 0.2.6/nightly):
 ;;   * ';' is a line comment, '#| ... |#' a block comment.
@@ -41,6 +66,7 @@
 (require 'comint)
 (require 'json)
 (require 'lisp-mode)
+(require 'nadvice)
 (require 'project)
 (require 'seq)
 (require 'subr-x)
@@ -108,11 +134,13 @@ and bracket forms."
 ;;; Grammar-derived keyword lists
 
 (defconst aura-lang--grammar-relative-paths
-  '("../grammar/aura.tmLanguage.json"
+  '("grammar/aura.tmLanguage.json"
+    "../grammar/aura.tmLanguage.json"
     "../vscode/syntaxes/aura.tmLanguage.json")
   "Grammar locations relative to this file, in lookup order.
-#5273 moves the grammar to editors/grammar/aura.tmLanguage.json; the
-VS Code location stays as a fallback for older checkouts.")
+The package checkout keeps the grammar at grammar/aura.tmLanguage.json.
+The two parent paths remain for the monorepo layout and old VS Code
+checkouts (#5273).")
 
 (defconst aura-lang--fallback-keywords
   '("lambda" "let" "let*" "letrec" "if" "cond" "case" "when" "unless"
@@ -251,6 +279,9 @@ Return an alist of :file, :grammar-keywords, :grammar-defines,
         (message "%s" report))
       report)))
 
+(define-obsolete-variable-alias 'aura-mode-syntax-table
+  'aura-lang-mode-syntax-table "0.1.0")
+
 ;;; Syntax table
 
 (defvar aura-lang-mode-syntax-table
@@ -319,30 +350,30 @@ Keywords and definition forms come from the TextMate grammar; see
 ;;; Indentation
 
 (defconst aura-lang--indent-specs
-  '((define . 1)
-    (define-syntax . 1)
-    (define-record-type . 1)
-    (define-hygienic-macro . 1)
-    (define-type . 1)
-    (define-struct . 1)
-    (defmacro . 1)
-    (lambda . 1)
-    (let . 1)
-    (let* . 1)
-    (letrec . 1)
-    (when . 1)
-    (unless . 1)
-    (if . 1)
-    (cond . 0)
-    (case . 1)
-    (match . 1)
-    (try . 0)
-    (guard . 1)
-    (begin . 0)
-    (do . 0)
-    (and . 1)
-    (or . 1)
-    (require . 0))
+  '([define 1]
+    [define-syntax 1]
+    [define-record-type 1]
+    [define-hygienic-macro 1]
+    [define-type 1]
+    [define-struct 1]
+    [defmacro 1]
+    [lambda 1]
+    [let 1]
+    [let* 1]
+    [letrec 1]
+    [when 1]
+    [unless 1]
+    [if 1]
+    [cond 0]
+    [case 1]
+    [match 1]
+    [try 0]
+    [guard 1]
+    [begin 0]
+    [do 0]
+    [and 1]
+    [or 1]
+    [require 0])
   "Indentation rules for Aura forms.
 Values follow the symbol `lisp-indent-function': the number of distinguished
 arguments before the body, so bodies indent by two columns.  The A6
@@ -352,7 +383,7 @@ bodies to +2 columns, which is what these values give.")
 (defun aura-lang--install-indent-specs ()
   "Give Aura forms their symbol `lisp-indent-function' properties."
   (dolist (spec aura-lang--indent-specs)
-    (put (car spec) 'lisp-indent-function (cdr spec))))
+    (put (aref spec 0) 'lisp-indent-function (aref spec 1))))
 
 (aura-lang--install-indent-specs)
 
@@ -558,7 +589,7 @@ This is `end-of-defun-function' for `aura-mode'."
 `beginning-of-defun' calls `beginning-of-line' after a successful
 search.  Aura forms can share a line, so that step would keep only
 the first stop (#5482)."
-  (if (not (derived-mode-p 'aura-mode))
+  (if (not (derived-mode-p 'aura-lang-mode))
       (apply orig args)
     (cl-letf (((symbol-function 'beginning-of-line) #'ignore))
       (apply orig args))))
@@ -568,7 +599,7 @@ the first stop (#5482)."
 `end-of-defun' first calls `beginning-of-defun-raw', which leaves
 the sexp it is already on, so `C-M-e' at that sexp's start would
 skip it.  ARGS are the arguments of `end-of-defun'."
-  (if (not (derived-mode-p 'aura-mode))
+  (if (not (derived-mode-p 'aura-lang-mode))
       (apply orig args)
     (or (not (eq this-command 'end-of-defun))
         (eq last-command 'end-of-defun)
@@ -577,13 +608,51 @@ skip it.  ARGS are the arguments of `end-of-defun'."
     (let ((arg (car args)))
       (aura-lang--end-of-defun (if (or (null arg) (zerop arg)) 1 arg)))))
 
-(advice-add 'beginning-of-defun :around #'aura-lang--beginning-of-defun-advice)
-(advice-add 'end-of-defun :around #'aura-lang--end-of-defun-advice)
+(defvar aura-lang--defun-advice-buffers nil
+  "Live Aura buffers that currently need the defun motion advice.")
+
+(defun aura-lang--install-defun-advice ()
+  "Install the defun motion advice while an Aura buffer is live."
+  (unless (memq (current-buffer) aura-lang--defun-advice-buffers)
+    (unless aura-lang--defun-advice-buffers
+      (advice-add 'beginning-of-defun :around
+                  #'aura-lang--beginning-of-defun-advice)
+      (advice-add 'end-of-defun :around
+                  #'aura-lang--end-of-defun-advice))
+    (push (current-buffer) aura-lang--defun-advice-buffers)
+    (add-hook 'change-major-mode-hook #'aura-lang--remove-defun-advice nil t)
+    (add-hook 'kill-buffer-hook #'aura-lang--remove-defun-advice nil t)))
+
+(defun aura-lang--remove-defun-advice ()
+  "Drop this buffer from the defun motion advice list.
+Remove the global advice once the last Aura buffer leaves the mode."
+  (setq aura-lang--defun-advice-buffers
+        (delq (current-buffer) aura-lang--defun-advice-buffers))
+  (unless (cl-some #'buffer-live-p aura-lang--defun-advice-buffers)
+    (advice-remove 'beginning-of-defun
+                   #'aura-lang--beginning-of-defun-advice)
+    (advice-remove 'end-of-defun
+                   #'aura-lang--end-of-defun-advice)))
+
+(define-obsolete-variable-alias 'aura-mode-map
+  'aura-lang-mode-map "0.1.0")
+(define-obsolete-variable-alias 'aura-mode-abbrev-table
+  'aura-lang-mode-abbrev-table "0.1.0")
+(define-obsolete-variable-alias 'aura-mode-hook
+  'aura-lang-mode-hook "0.1.0")
+(define-obsolete-variable-alias 'inferior-aura-mode-map
+  'aura-lang-inferior-mode-map "0.1.0")
+(define-obsolete-variable-alias 'inferior-aura-mode-syntax-table
+  'aura-lang-inferior-mode-syntax-table "0.1.0")
+(define-obsolete-variable-alias 'inferior-aura-mode-abbrev-table
+  'aura-lang-inferior-mode-abbrev-table "0.1.0")
+(define-obsolete-variable-alias 'inferior-aura-mode-hook
+  'aura-lang-inferior-mode-hook "0.1.0")
 
 ;;; Major mode
 
 ;;;###autoload
-(define-derived-mode aura-mode lisp-data-mode "Aura"
+(define-derived-mode aura-lang-mode lisp-data-mode "Aura"
   "Major mode for Aura source files.
 
 Comments use ; and #| ... |#; #; is not a line comment.  Font-lock keywords
@@ -606,10 +675,12 @@ top-level sexps."
   (setq-local open-paren-in-column-0-is-defun-start nil)
   (setq-local end-of-defun-moves-to-eol nil)
   (setq-local beginning-of-defun-function #'aura-lang-beginning-of-defun)
-  (setq-local end-of-defun-function #'aura-lang--forward-defun-end))
+  (setq-local end-of-defun-function #'aura-lang--forward-defun-end)
+  (add-hook 'flymake-diagnostic-functions #'aura-lang-flymake nil t)
+  (aura-lang--install-defun-advice))
 
 ;;;###autoload
-(add-to-list 'auto-mode-alist '("\\.aura\\'" . aura-mode))
+(add-to-list 'auto-mode-alist '("\\.aura\\'" . aura-lang-mode))
 
 ;;; Project integration
 
@@ -702,6 +773,193 @@ release and :version \"0.2.6\"; nightlies such as
         (error "Aura --version failed with status %s" status))
       (aura-lang-parse-version (buffer-string)))))
 
+;;; Formatter integration
+
+(defconst aura-lang--format-fix-commit "c04a44c3e"
+  "Commit that made `aura --fmt' preserve comments (#5263, wave 2).")
+
+(defconst aura-lang--min-format-version "0.2.7"
+  "First release whose `aura --fmt' keeps comments.")
+
+(defcustom aura-lang-trust-nightly-formatter nil
+  "Trust a nightly `aura' for the comment-preserving formatter.
+Nightlies report a commit hash and cannot be ordered against
+`aura-lang--min-format-version' without the Aura git history.  Set
+this only when the binary is known to include c04a44c3e."
+  :type 'boolean
+  :group 'aura-lang)
+
+(defun aura-lang-formatter-state ()
+  "Return a plist describing whether `aura --fmt' may be registered.
+:state is `ok', `too-old', `nightly', `unparsed' or `missing'."
+  (let ((version (condition-case nil
+                     (aura-lang-version)
+                   (error nil))))
+    (pcase (plist-get version :kind)
+      ('release
+       (if (version<= aura-lang--min-format-version
+                      (plist-get version :version))
+           (list :state 'ok :version (plist-get version :version))
+         (list :state 'too-old :version (plist-get version :version))))
+      ('nightly
+       (if aura-lang-trust-nightly-formatter
+           (list :state 'ok :version (plist-get version :raw)
+                 :commit (plist-get version :commit))
+         (list :state 'nightly :version (plist-get version :raw)
+               :commit (plist-get version :commit))))
+      ('unknown
+       (if aura-lang-trust-nightly-formatter
+           (list :state 'ok :version (plist-get version :raw))
+         (list :state 'unparsed :version (plist-get version :raw))))
+      (_ (list :state 'missing :version nil)))))
+
+(defun aura-lang--formatter-ok-p ()
+  "Return non-nil when the formatter is safe to register."
+  (eq 'ok (plist-get (aura-lang-formatter-state) :state)))
+
+(defvar language-id--definitions)
+(defvar format-all-default-formatters)
+(defvar apheleia-formatters)
+(defvar apheleia-mode-alist)
+
+(defun aura-lang--register-format-all ()
+  "Register the Aura formatter with format-all, when it is loaded."
+  (when (and (aura-lang--formatter-ok-p)
+             (fboundp 'define-format-all-formatter))
+    (eval '(define-format-all-formatter aura-lang-fmt
+             (:executable "aura")
+             (:install)
+             (:languages "Aura")
+             (:features)
+             (:format (format-all--buffer-easy (aura-lang-executable) "--fmt")))
+          t)
+    (add-to-list 'format-all-default-formatters '("Aura" aura-lang-fmt))))
+
+(defun aura-lang--register-apheleia ()
+  "Register the Aura formatter with apheleia, when it is loaded."
+  (when (and (aura-lang--formatter-ok-p)
+             (boundp 'apheleia-formatters))
+    (add-to-list 'apheleia-formatters
+                 '(aura-lang-fmt . ((aura-lang-executable) "--fmt")))
+    (add-to-list 'apheleia-mode-alist
+                 '(aura-lang-mode . aura-lang-fmt))))
+
+;;;###autoload
+(defun aura-lang-register-formatters ()
+  "Register `aura --fmt' with format-all and apheleia.
+The formatter is only registered for releases whose `--fmt' keeps
+comments (0.2.7+); a nightly needs `aura-lang-trust-nightly-formatter'."
+  (interactive)
+  (aura-lang--register-format-all)
+  (aura-lang--register-apheleia))
+
+(with-eval-after-load 'format-all
+  (unless (assoc "Aura" language-id--definitions)
+    (push '("Aura" aura-lang-mode) language-id--definitions))
+  (aura-lang--register-format-all))
+
+(with-eval-after-load 'apheleia
+  (aura-lang--register-apheleia))
+
+;;; Flymake backend
+
+(require 'flymake)
+
+(defcustom aura-lang-flymake-enabled t
+  "Whether the Flymake backend may report diagnostics.
+The backend is skipped automatically when eglot or lsp-mode manages
+the buffer, to avoid duplicate diagnostics."
+  :type 'boolean
+  :group 'aura-lang)
+
+(defun aura-lang--flymake-line-column-to-position (line column)
+  "Convert 1-based LINE and byte COLUMN to a buffer position."
+  (save-excursion
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (let* ((line-start (point))
+           (byte-start (position-bytes line-start))
+           (pos (byte-to-position (+ byte-start (max 0 (1- column))))))
+      (or pos line-start))))
+
+(defun aura-lang--flymake-diagnostics (stderr &optional buffer)
+  "Parse STDERR NDJSON from `aura --error-format=json'.
+BUFFER is the source buffer to attach the diagnostics to; it defaults
+to the current buffer."
+  (let (diagnostics)
+    (dolist (line (split-string stderr "\n" t))
+      (let ((json (condition-case nil
+                      (json-parse-string line :object-type 'alist
+                                         :null-object nil :false-object nil)
+                    (error nil))))
+        (when (alist-get 'message json)
+          (let* ((span (alist-get 'span json))
+                 (start (alist-get 'start span))
+                 (end (alist-get 'end span))
+                 (line-no (or (alist-get 'line start) 1))
+                 (col (or (alist-get 'column start) 1))
+                 (end-line (or (alist-get 'line end) line-no))
+                 (end-col (or (alist-get 'column end) col))
+                 (beg (aura-lang--flymake-line-column-to-position line-no col))
+                 (fin (aura-lang--flymake-line-column-to-position end-line end-col))
+                 (severity (if (equal (alist-get 'severity json) "warning")
+                               :warning :error))
+                 (text (concat (alist-get 'message json)
+                               (when-let* ((hint (alist-get 'hint json)))
+                                 (concat " — " hint)))))
+            (push (flymake-make-diagnostic (or buffer (current-buffer))
+                                           beg fin severity text)
+                  diagnostics)))))
+    (nreverse diagnostics)))
+
+(defun aura-lang-flymake (report-fn &rest _args)
+  "Flymake backend for `aura-lang-mode'.
+REPORT-FN is called with the diagnostics.  The buffer is written to a
+temporary .aura file and `aura --error-format=json' reports NDJSON on
+stderr.  When eglot or lsp-mode manages the buffer, report nothing."
+  (if (or (not aura-lang-flymake-enabled)
+          (bound-and-true-p eglot--managed-mode)
+          (bound-and-true-p lsp-managed-mode))
+      (funcall report-fn nil)
+    (let* ((source (current-buffer))
+           (file (make-temp-file "aura-flymake" nil ".aura"))
+           (stderr (generate-new-buffer " *aura-flymake-stderr*"))
+           (stdout (generate-new-buffer " *aura-flymake-stdout*")))
+      (with-current-buffer source
+        (write-region (point-min) (point-max) file nil 'silent))
+      (condition-case nil
+          (make-process
+           :name "aura-flymake"
+           :buffer stdout
+           :stderr stderr
+           :noquery t
+           :command (list (aura-lang-executable) "--error-format=json" file)
+           :sentinel
+           (lambda (process _event)
+             (when (memq (process-status process) '(exit signal))
+               (let ((diagnostics
+                      (with-current-buffer stderr
+                        (aura-lang--flymake-diagnostics
+                         (buffer-string) source))))
+                 (kill-buffer stderr)
+                 (kill-buffer stdout)
+                 (delete-file file)
+                 (when (buffer-live-p source)
+                   (with-current-buffer source
+                     (funcall report-fn diagnostics)))))))
+        (error
+         (kill-buffer stderr)
+         (kill-buffer stdout)
+         (delete-file file)
+         (funcall report-fn nil))))))
+
+;;;###autoload
+(defun aura-lang-flymake-enable ()
+  "Enable Flymake with the Aura backend in the current buffer."
+  (interactive)
+  (add-hook 'flymake-diagnostic-functions #'aura-lang-flymake nil t)
+  (flymake-mode 1))
+
 ;;; LSP registration
 
 (declare-function lsp-register-client "lsp-mode" (client))
@@ -713,11 +971,12 @@ release and :version \"0.2.6\"; nightlies such as
 (defvar lsp-language-id-configuration)
 
 (with-eval-after-load 'lsp-mode
+  (add-to-list 'lsp-language-id-configuration '(aura-lang-mode . "aura"))
   (add-to-list 'lsp-language-id-configuration '(aura-mode . "aura"))
   (lsp-register-client
    (make-lsp-client
     :new-connection (lsp-stdio-connection #'aura-lang-lsp-command)
-    :major-modes '(aura-mode)
+    :major-modes '(aura-lang-mode aura-mode)
     :language-id "aura"
     :server-id 'aura-lsp
     ;; #5358: lsp-mode sends workspace/didChangeConfiguration only when a
@@ -743,6 +1002,8 @@ INTERACTIVE is ignored; eglot passes it when prompting."
 
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs
+               (cons 'aura-lang-mode #'aura-lang-eglot-contact))
+  (add-to-list 'eglot-server-programs
                (cons 'aura-mode #'aura-lang-eglot-contact)))
 
 ;;; REPL
@@ -762,7 +1023,7 @@ error: pattern matches that prefix too (#5361).")
   "Return a live REPL buffer, starting one if needed."
   (let ((buffer (get-buffer aura-lang-repl-buffer)))
     (unless (and buffer (comint-check-proc buffer))
-      (setq buffer (run-aura)))
+      (setq buffer (aura-lang-run)))
     buffer))
 
 (defun aura-lang--send-string (text)
@@ -775,7 +1036,7 @@ error: pattern matches that prefix too (#5361).")
       (comint-send-input nil t))))
 
 ;;;###autoload
-(defun run-aura (&optional command-line)
+(defun aura-lang-run (&optional command-line)
   "Start an inferior Aura REPL in `aura-lang-repl-buffer'.
 COMMAND-LINE, when non-nil, replaces `aura-lang-repl-args'.  The
 process always uses a PTY: in pipe mode the REPL evaluates multi-line
@@ -789,11 +1050,11 @@ forms line by line."
         (let ((process-connection-type t)
               (process-environment (aura-lang--child-environment)))
           (apply #'make-comint-in-buffer "aura" buffer program nil args))
-        (inferior-aura-mode)))
+        (aura-lang-inferior-mode)))
     (pop-to-buffer buffer)
     buffer))
 
-(define-derived-mode inferior-aura-mode comint-mode "iAura"
+(define-derived-mode aura-lang-inferior-mode comint-mode "iAura"
   "Major mode for an inferior Aura REPL.
 
 Output that the REPL reports as a value but is really a primitive
@@ -873,6 +1134,21 @@ error, of the form \"- : unknown = ...\", is shown with the error face."
   "Print the type of EXPRESSION."
   (interactive (list (or (thing-at-point 'sexp t) (read-string "Expression: "))))
   (aura-lang-repl--command ":type" expression))
+
+;;; Compatibility names
+
+;; The historical names are used by the Doom module and docs/editor.md.
+;; package-lint requires prefixed definitions, so the prefixed names are
+;; canonical and these aliases keep pre-0.1 configurations working.
+(fset 'aura-mode (symbol-function 'aura-lang-mode))
+(fset 'run-aura (symbol-function 'aura-lang-run))
+(fset 'inferior-aura-mode (symbol-function 'aura-lang-inferior-mode))
+
+
+;; Keep `derived-mode-p' working for code that still asks for `aura-mode'
+;; while the canonical mode symbol is `aura-lang-mode'.
+(put 'aura-mode 'derived-mode-parent 'lisp-data-mode)
+(put 'aura-lang-mode 'derived-mode-parent 'aura-mode)
 
 (provide 'aura-lang)
 ;;; aura-lang.el ends here
