@@ -4,9 +4,9 @@ Emacs major mode for [Aura](https://github.com/cybrid-systems/aura): `aura-mode`
 
 Aura 的 Emacs 主模式：`aura-mode`、inferior REPL，以及可选的 lsp-mode / eglot 注册（`aura lsp`）。
 
-**Status / 状态:** initial import. The package is not on MELPA yet. This repository was seeded from [`cybrid-systems/aura`](https://github.com/cybrid-systems/aura) at `73505cde` (files copied as-is; packaging and lint fixes are tracked in issues).
+**Status / 状态:** initial import. The package is not on MELPA yet. This repository was seeded from [`cybrid-systems/aura`](https://github.com/cybrid-systems/aura) at `73505cde` (files copied as-is; packaging and lint fixes are tracked in [cybrid-systems/aura#5725](https://github.com/cybrid-systems/aura/issues/5725)).
 
-当前是初始化导入，尚未发布到 MELPA。源码按 aura `73505cde` 原样拷贝，打包与 lint 修复见 issue。
+当前是初始化导入，尚未发布到 MELPA。源码按 aura `73505cde` 原样拷贝，打包与 lint 修复见 [aura#5725](https://github.com/cybrid-systems/aura/issues/5725)。
 
 The font-lock grammar is `grammar/aura.tmLanguage.json`. The current Elisp still looks it up at the monorepo-relative path `../grammar/`; until that is fixed, a checkout of this repo falls back to the built-in keyword list.
 
