@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Tighten the README to a short install and quick start; move contributor
+  checks, tagging, and the MELPA recipe notes to `docs/`.
+- Keep the grammar file in a `grammar/` subdirectory in the MELPA recipe
+  draft, so MELPA does not flatten it to the package root.
+
 ## 0.1.0
 
 - Split the Emacs support into the independent `aura-lang` package.
