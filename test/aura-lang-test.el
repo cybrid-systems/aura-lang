@@ -269,14 +269,21 @@ that load, `aura-lang-project-root' is on the list."
 
 (ert-deftest aura-lang-lsp-registration ()
   "Both clients are declared with the aura language id and the lsp command."
-  (should (equal (aura-lang-lsp-command)
-                 (cons (aura-lang-executable) '("lsp"))))
-  (should-not (featurep 'lsp-mode))
-  (require 'eglot)
-  (let ((entry (assq 'aura-mode eglot-server-programs)))
-    (should entry)
-    (should (equal (funcall (cdr entry) nil)
-                   (aura-lang-lsp-command)))))
+  (let ((fake (make-temp-file "aura-fake" nil ".sh")))
+    (unwind-protect
+        (progn
+          (with-temp-file fake (insert "#!/bin/sh\nexit 0\n"))
+          (set-file-modes fake #o755)
+          (let ((aura-lang-executable fake))
+            (should (equal (aura-lang-lsp-command)
+                           (cons fake '("lsp"))))
+            (should-not (featurep 'lsp-mode))
+            (require 'eglot)
+            (let ((entry (assq 'aura-mode eglot-server-programs)))
+              (should entry)
+              (should (equal (funcall (cdr entry) nil)
+                             (aura-lang-lsp-command))))))
+      (delete-file fake))))
 
 (ert-deftest aura-lang-repl-error-face ()
   "The REPL's - : unknown = output is shown as an error."
